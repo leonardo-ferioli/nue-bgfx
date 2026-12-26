@@ -26,23 +26,21 @@
 	/// Identity of a descriptor set within a frame.
 	struct NueSetKey
 	{
-		uint64_t layout;
+		uint64_t program;    //!< NueProgramSet::signature
 		uint64_t buffer[2];  //!< of the vertex and the fragment constants
 		uint32_t size[2];
 		uint32_t bind;       //!< index of the frame's RenderBind
-		uint32_t msaaMask;
 		uint32_t depthLayout;
-		uint32_t pad;
 
 		uint64_t hash() const
 		{
-			uint64_t h = (layout ^ buffer[0] * 3) * UINT64_C(0x9e3779b97f4a7c15);
-			h = (h ^ h >> 32 ^ buffer[1] ^ uint64_t(bind) << 32 ^ msaaMask) * UINT64_C(0xd6e8feb86659fd93);
+			uint64_t h = (program ^ buffer[0] * 3) * UINT64_C(0x9e3779b97f4a7c15);
+			h = (h ^ h >> 32 ^ buffer[1] ^ uint64_t(bind) << 32) * UINT64_C(0xd6e8feb86659fd93);
 			h = (h ^ h >> 32 ^ uint64_t(size[0]) << 32 ^ size[1] ^ uint64_t(depthLayout) << 24) * UINT64_C(0x9e3779b97f4a7c15);
 			return h ^ h >> 32;
 		}
 	};
-	static_assert(48 == sizeof(NueSetKey), "compared with memCmp: no hidden padding");
+	static_assert(40 == sizeof(NueSetKey), "compared with memCmp: no hidden padding");
 
 	/// Identity of a pipeline, for draws with one vertex stream. Good until nueForgetPipelines().
 	struct NuePipelineKey
@@ -196,6 +194,8 @@
 		size_t   m_num   = 0;
 	};
 
+#include "nue_vk_sets.h"
+
 	/// What the command buffer has bound for graphics, as far as the draw loop knows. invalidate() after anything else recorded into it.
 	struct NueBound
 	{
@@ -268,6 +268,7 @@
 	{
 		bx::memSet(s_nueView,    0, sizeof(s_nueView) );
 		bx::memSet(s_nueSampler, 0, sizeof(s_nueSampler) );
+		s_nueKeptSets.forget(s_nueFrame);
 	}
 
 	/// A program, a vertex layout or the pipelines themselves are not what they were.
@@ -278,9 +279,11 @@
 		s_nuePipelines.begin(s_number);
 	}
 
-	static void nueFrameBegin()
+	template<typename ContextT>
+	static void nueFrameBegin(ContextT* _ctx)
 	{
 		s_nueFrame = bx::max<uint32_t>(1, s_nueFrame + 1);
+		s_nueKeptSets.frame(_ctx->m_device, _ctx->m_allocatorCb, s_nueFrame);
 		s_nueSets.begin(s_nueFrame);
 
 		if (0 == s_nuePipelines.capacity()
@@ -403,6 +406,42 @@
 		}
 
 		return out;
+	}
+
+	/// The descriptor set of a draw: one of an earlier frame when it holds the same, or a new one.
+	template<typename ContextT>
+	static ::VkDescriptorSet nueGetSet(ContextT* _ctx, const ProgramVK& _program, uint16_t _programIdx, const RenderBind& _renderBind, const NueConstants& _constants, const float _palette[][4])
+	{
+		NueContents contents;
+		const bool keep = nueSetContents(_ctx, _programIdx, _renderBind, _constants.buffer, _constants.size, contents);
+
+		if (keep)
+		{
+			const ::VkDescriptorSet* found = s_nueKeptSets.find(contents);
+
+			if (NULL != found)
+			{
+				return *found;
+			}
+		}
+
+		::VkDescriptorSet set = keep
+			? s_nueKeptSets.alloc(_ctx->m_device, _ctx->m_allocatorCb, _program.m_descriptorSetLayout)
+			: VK_NULL_HANDLE
+			;
+		const bool     kept       = VK_NULL_HANDLE != set;
+		const uint32_t generation = s_nueKeptSets.generation();
+
+		set = _ctx->getDescriptorSet(_program, _renderBind, _constants.buffer[0], _palette, _constants.buffer[1], set).vk;
+		++s_nueCount.setsCreated;
+
+		if (kept
+		&&  s_nueKeptSets.generation() == generation) // a new view may have pushed an old one out
+		{
+			s_nueKeptSets.add(contents, set);
+		}
+
+		return set;
 	}
 
 	/// Binds the vertex buffers of a draw unless they are bound already.

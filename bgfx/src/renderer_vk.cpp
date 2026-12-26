@@ -3340,6 +3340,7 @@ VK_IMPORT_DEVICE
 			m_samplerBorderColorCache.invalidate(), nueForgetObjects(); // NUE-PATCH:vk-draw-sampler-fast-gone
 			m_imageViewCache.invalidate();
 
+			s_nueKeptSets.destroy(m_device, m_allocatorCb); // NUE-PATCH:vk-draw-set-shutdown
 			m_uniformScratchBuffer.destroy();
 
 			for (uint16_t ii = 0; ii < kMaxTransientStaging; ++ii)
@@ -3754,6 +3755,7 @@ VK_IMPORT_DEVICE
 		{
 			m_imageViewCache.invalidateWithParent(_handle.idx);
 			s_nueView[_handle.idx].key = 0; // NUE-PATCH:vk-draw-view-fast-gone
+			++s_nueTextureSerial[_handle.idx];
 			m_textures[_handle.idx].destroy();
 			m_textures.release(_handle.idx);
 		}
@@ -5571,9 +5573,10 @@ VK_IMPORT_DEVICE
 
 			VkImageView view;
 			VK_CHECK(texture.createView(firstLayer, numLayers, firstMip, numMips, _type, aspectMask, false, &view, format, _msaa) );
-			if (8192 == m_imageViewCache.getCount() ) // NUE-PATCH:vk-draw-views-count: the oldest view makes room, and s_nueView may know it
+			if (8192 == m_imageViewCache.getCount() ) // NUE-PATCH:vk-draw-views-count: sets are kept without asking for their views, so the oldest view here need not be one that nobody uses
 			{
-				bx::memSet(s_nueView, 0, sizeof(s_nueView) );
+				m_imageViewCache.invalidate();
+				nueForgetObjects();
 			}
 
 			++s_nueCount.imageViewsCreated;
@@ -6526,7 +6529,7 @@ VK_IMPORT_DEVICE
 
 			m_descriptorPoolIdx = 0;
 			m_descriptorSetMap.clear();
-			nueFrameBegin(); // NUE-PATCH:vk-draw-frame
+			nueFrameBegin(this); // NUE-PATCH:vk-draw-frame
 		}
 
 		BX_NO_INLINE const VkDescriptorSet* findDescriptorSet(uint32_t _bindHash)
@@ -6601,15 +6604,20 @@ VK_IMPORT_DEVICE
 			return descriptorSet;
 		}
 
-		VkDescriptorSet getDescriptorSet(const ProgramVK& _program, const RenderBind& _renderBind, VkBuffer _uniformBuffer, const float _palette[][4], ::VkBuffer _fragmentBuffer = VK_NULL_HANDLE) // NUE-PATCH:vk-draw-set-fragment-parameter: the constants of the two stages need not be in one buffer
+		VkDescriptorSet getDescriptorSet(const ProgramVK& _program, const RenderBind& _renderBind, VkBuffer _uniformBuffer, const float _palette[][4], ::VkBuffer _fragmentBuffer = VK_NULL_HANDLE, ::VkDescriptorSet _nueSet = VK_NULL_HANDLE) // NUE-PATCH:vk-draw-set-fragment-parameter: the constants of the two stages need not be in one buffer; the set to write, when there is one
 		{
-			VkDescriptorSet descriptorSet = allocDescriptorSet(_program.m_descriptorSetLayout);
+			VkDescriptorSet descriptorSet = _nueSet; // NUE-PATCH:vk-draw-set-into
+
+			if (VK_NULL_HANDLE == _nueSet)
+			{
+				descriptorSet = allocDescriptorSet(_program.m_descriptorSetLayout);
+			}
 
 			VkDescriptorImageInfo  imageInfo[BGFX_CONFIG_MAX_TEXTURE_SAMPLERS];
 			VkDescriptorBufferInfo bufferInfo[BGFX_CONFIG_MAX_TEXTURE_SAMPLERS];
 
 			constexpr uint32_t kMaxDescriptorSets = 2 * BGFX_CONFIG_MAX_TEXTURE_SAMPLERS + 2;
-			VkWriteDescriptorSet wds[kMaxDescriptorSets] = {};
+			VkWriteDescriptorSet wds[kMaxDescriptorSets]; // NUE-PATCH:vk-draw-set-writes: 2 KB, of which every element in use is filled below
 
 			uint32_t wdsCount    = 0;
 			uint32_t bufferCount = 0;
@@ -6841,8 +6849,7 @@ VK_IMPORT_DEVICE
 
 			vkUpdateDescriptorSets(m_device, wdsCount, wds, 0, NULL);
 
-			VkDescriptorSet temp = descriptorSet;
-			release(temp);
+			// NUE-PATCH:vk-draw-set-release: sets go with their pool
 
 			return descriptorSet;
 		}
@@ -9239,6 +9246,7 @@ VK_DESTROY
 			}
 		}
 
+		s_nueProgramSet[s_renderVK->m_program.indexOf(*this)].read(*this); // NUE-PATCH:vk-draw-set-program
 		m_pipelineLayout = s_renderVK->m_pipelineLayoutCache.find(descriptorSetLayoutHash);
 
 		if (VK_NULL_HANDLE == m_pipelineLayout)
@@ -15717,15 +15725,13 @@ VK_DESTROY
 								});
 
 							NueSetKey nueKey;
-							nueKey.layout      = uint64_t(program.m_descriptorSetLayout.vk);
+							nueKey.program     = s_nueProgramSet[currentProgram.idx].signature;
 							nueKey.buffer[0]   = uint64_t(constants.buffer[0]);
 							nueKey.buffer[1]   = uint64_t(constants.buffer[1]);
 							nueKey.size[0]     = constants.size[0];
 							nueKey.size[1]     = constants.size[1];
 							nueKey.bind        = bindIdx;
-							nueKey.msaaMask    = program.m_msaaMask;
 							nueKey.depthLayout = uint32_t(m_readOnlyDepthLayout);
-							nueKey.pad         = 0;
 
 							if (VK_NULL_HANDLE == s_nueBound.keySet
 							||  0 != bx::memCmp(&nueKey, &s_nueBound.key, sizeof(nueKey) ) )
@@ -15738,9 +15744,8 @@ VK_DESTROY
 								}
 								else
 								{
-									s_nueBound.keySet = getDescriptorSet(program, renderBind, constants.buffer[0], _render->m_colorPalette, constants.buffer[1]).vk;
+									s_nueBound.keySet = nueGetSet(this, program, currentProgram.idx, renderBind, constants, _render->m_colorPalette);
 									s_nueSets.add(nueKey, s_nueBound.keySet);
-									++s_nueCount.setsCreated;
 									descriptorSetCount++;
 								}
 
