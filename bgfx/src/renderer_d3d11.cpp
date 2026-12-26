@@ -786,6 +786,8 @@ namespace bgfx { namespace d3d11
 
 	struct TextureD3D11;
 
+#	include "nue_d3d11_draw.h" // NUE-PATCH:d3d11-draw-include
+
 	struct RendererContextD3D11 : public RendererContextI
 	{
 		RendererContextD3D11()
@@ -1254,6 +1256,8 @@ namespace bgfx { namespace d3d11
 			{
 				m_deviceCtx1 = NULL;
 			}
+
+			s_nueRing.create(m_device, m_deviceCtx1); // NUE-PATCH:d3d11-draw-create
 
 #if USE_D3D11_DYNAMIC_LIB
 			if constexpr (BX_ENABLED(BGFX_CONFIG_DEBUG_ANNOTATION) )
@@ -1775,6 +1779,7 @@ namespace bgfx { namespace d3d11
 
 			DX_RELEASE(m_uploadRing, 0);
 
+			s_nueRing.destroy(); // NUE-PATCH:d3d11-draw-destroy
 			DX_RELEASE_I(m_deviceCtx1);
 			DX_RELEASE(m_annotation, 1);
 			dumpInfoQueue();
@@ -2482,10 +2487,12 @@ namespace bgfx { namespace d3d11
 		void invalidateCache()
 		{
 			m_inputLayoutCache.invalidate();
+			nueForgetLayouts(); // NUE-PATCH:d3d11-draw-layouts
 			m_blendStateCache.invalidate();
 			m_depthStencilStateCache.invalidate();
 			m_rasterizerStateCache.invalidate();
 			m_samplerStateCache.invalidate();
+			nueForgetSamplers(); // NUE-PATCH:d3d11-draw-samplers
 			m_srvUavLru.invalidate();
 		}
 
@@ -2570,6 +2577,7 @@ namespace bgfx { namespace d3d11
 			{
 				m_maxAnisotropy = maxAnisotropy;
 				m_samplerStateCache.invalidate();
+			nueForgetSamplers(); // NUE-PATCH:d3d11-draw-samplers
 			}
 
 			if (_reset & BGFX_RESET_VSYNC)
@@ -2855,7 +2863,7 @@ namespace bgfx { namespace d3d11
 			}
 		}
 
-		void setInputLayout(uint8_t _numStreams, const VertexLayout** _layouts, const ProgramD3D11& _program, uint16_t _numInstanceData)
+		ID3D11InputLayout* setInputLayout(uint8_t _numStreams, /* NUE-PATCH:d3d11-draw-layout-return */ const VertexLayout** _layouts, const ProgramD3D11& _program, uint16_t _numInstanceData)
 		{
 			bx::HashMurmur2A murmur;
 			murmur.begin();
@@ -2968,6 +2976,7 @@ namespace bgfx { namespace d3d11
 			}
 
 			m_deviceCtx->IASetInputLayout(inputLayout);
+			return inputLayout; // NUE-PATCH:d3d11-draw-layout-returned
 		}
 
 		void setInputLayout(const VertexLayout& _layout, const ProgramD3D11& _program, uint16_t _numInstanceData)
@@ -3298,6 +3307,17 @@ namespace bgfx { namespace d3d11
 			uint32_t hash;
 			ID3D11SamplerState* sampler;
 			const uint32_t lod = (uint32_t(_lodMin) << 8) | _lodMax;
+
+			// NUE-PATCH:d3d11-draw-sampler-find
+			const uint64_t nueKey = needBorderColor(_flags) ? 0 : UINT64_C(1) << 63 | uint64_t(lod) << 32 | _flags;
+			NueObject<ID3D11SamplerState>& nueSampler = s_nueSampler[nueSlot(nueKey, BX_COUNTOF(s_nueSampler) )];
+
+			if (0 != nueKey
+			&&  nueSampler.key == nueKey)
+			{
+				return nueSampler.object;
+			}
+
 			if (!needBorderColor(_flags) )
 			{
 				bx::HashMurmur2A murmur;
@@ -3361,6 +3381,11 @@ namespace bgfx { namespace d3d11
 				DX_CHECK_REFCOUNT(sampler, 1);
 
 				m_samplerStateCache.add(hash, sampler);
+			}
+
+			if (0 != nueKey) // NUE-PATCH:d3d11-draw-sampler-add
+			{
+				nueSampler = { nueKey, sampler };
 			}
 
 			return sampler;
@@ -4919,6 +4944,10 @@ namespace bgfx { namespace d3d11
 
 		uint16_t size;
 		bx::read(&reader, size, bx::ErrorAssert{});
+
+		m_nueSize = size; // NUE-PATCH:d3d11-draw-shader
+		m_nueUniforms.read(m_constantBuffer, size, 0 != m_numPredefined);
+		m_nueReadsResources = nueReadsResources(code, shaderSize);
 
 		if (0 < size)
 		{
@@ -7475,6 +7504,7 @@ namespace bgfx { namespace d3d11
 			const UniformCacheItem& uci = _ucs.advance();
 
 			bx::memCopy(m_uniforms[uci.m_handle], &_ucs.m_frame->m_uniformCacheFrame.m_data[uci.m_offset], uci.m_size);
+			++m_nueUniformVersion[uci.m_handle]; // NUE-PATCH:d3d11-draw-uniform-cache
 		}
 	}
 
@@ -7569,6 +7599,7 @@ namespace bgfx { namespace d3d11
 
 		static ViewState viewState;
 		viewState.reset(_render);
+		nueFrameBegin(); // NUE-PATCH:d3d11-draw-frame
 
 		bool wireframe = !!(_render->m_debug&BGFX_DEBUG_WIREFRAME);
 		bool scissorEnabled = false;
@@ -7638,6 +7669,7 @@ namespace bgfx { namespace d3d11
 					view = key.m_view;
 					renderView = &_render->view(view);
 					viewState.setView(*renderView);
+					s_nueBound.invalidate(); // NUE-PATCH:d3d11-draw-view: blits, resolves, clears and native passes bind what they like
 					currentProgram = BGFX_INVALID_HANDLE;
 
 					resolveFrameBuffer(renderView->m_fbh);
@@ -7877,6 +7909,7 @@ namespace bgfx { namespace d3d11
 					BGFX_D3D11_PROFILER_BEGIN(view, kColorDraw);
 
 					currentProgram   = BGFX_INVALID_HANDLE;
+					s_nueBound.invalidate(); // NUE-PATCH:d3d11-draw-compute
 					m_currentProgram = NULL;
 
 					invalidateCompute();
@@ -7963,12 +7996,7 @@ namespace bgfx { namespace d3d11
 						scissorEnabled = rii.m_viewHasScissor;
 						if (rii.m_viewHasScissor)
 						{
-							D3D11_RECT rc;
-							rc.left   = rii.m_viewScissorRect.m_x;
-							rc.top    = rii.m_viewScissorRect.m_y;
-							rc.right  = rii.m_viewScissorRect.m_x + rii.m_viewScissorRect.m_width;
-							rc.bottom = rii.m_viewScissorRect.m_y + rii.m_viewScissorRect.m_height;
-							deviceCtx->RSSetScissorRects(1, &rc);
+							nueSetScissor(deviceCtx, rii.m_viewScissorRect); // NUE-PATCH:d3d11-draw-scissor-view
 						}
 					}
 					else
@@ -7977,15 +8005,10 @@ namespace bgfx { namespace d3d11
 						scissorRect.setIntersect(rii.m_viewScissorRect, _render->m_frameCache.m_rectCache.m_cache[scissor]);
 
 						scissorEnabled = true;
-						D3D11_RECT rc;
-						rc.left   = scissorRect.m_x;
-						rc.top    = scissorRect.m_y;
-						rc.right  = scissorRect.m_x + scissorRect.m_width;
-						rc.bottom = scissorRect.m_y + scissorRect.m_height;
-						deviceCtx->RSSetScissorRects(1, &rc);
+						nueSetScissor(deviceCtx, scissorRect); // NUE-PATCH:d3d11-draw-scissor
 					}
 
-					setRasterizerState(newFlags, wireframe, scissorEnabled, depthBias.m_constant, depthBias.m_slopeScale, depthBias.m_clamp, depthBias.m_depthClamp);
+					nueSetRasterizer(this, newFlags, wireframe, scissorEnabled, depthBias); // NUE-PATCH:d3d11-draw-rasterizer
 				}
 
 				if (BGFX_D3D11_DEPTH_STENCIL_MASK & changedFlags)
@@ -8019,7 +8042,7 @@ namespace bgfx { namespace d3d11
 						 | BGFX_STATE_CONSERVATIVE_RASTER
 						 ) & changedFlags) || depthBiasChanged)
 					{
-						setRasterizerState(newFlags, wireframe, scissorEnabled, depthBias.m_constant, depthBias.m_slopeScale, depthBias.m_clamp, depthBias.m_depthClamp);
+						nueSetRasterizer(this, newFlags, wireframe, scissorEnabled, depthBias); // NUE-PATCH:d3d11-draw-rasterizer
 					}
 
 					if (BGFX_STATE_ALPHA_REF_MASK & changedFlags)
@@ -8049,27 +8072,23 @@ namespace bgfx { namespace d3d11
 					{
 						m_currentProgram = NULL;
 
-						deviceCtx->VSSetShader(NULL, NULL, 0);
-						deviceCtx->PSSetShader(NULL, NULL, 0);
+						nueSetProgram(deviceCtx, NULL); // NUE-PATCH:d3d11-draw-program-none
 					}
 					else
 					{
 						ProgramD3D11& program = m_program[currentProgram.idx];
 						m_currentProgram = &program;
 
-						const ShaderD3D11* vsh = program.m_vsh;
-						deviceCtx->VSSetShader(vsh->m_vertexShader, NULL, 0);
-						deviceCtx->VSSetConstantBuffers(0, 1, &vsh->m_buffer);
+						nueSetProgram(deviceCtx, &program); // NUE-PATCH:d3d11-draw-program
 
-						const ShaderD3D11* fsh = program.m_fsh;
-						if (NULL != fsh)
+						if (!s_nueRing.isSupported() )
 						{
-							deviceCtx->PSSetShader(fsh->m_pixelShader, NULL, 0);
-							deviceCtx->PSSetConstantBuffers(0, 1, &fsh->m_buffer);
-						}
-						else
-						{
-							deviceCtx->PSSetShader(NULL, NULL, 0);
+							deviceCtx->VSSetConstantBuffers(0, 1, &program.m_vsh->m_buffer);
+
+							if (NULL != program.m_fsh)
+							{
+								deviceCtx->PSSetConstantBuffers(0, 1, &program.m_fsh->m_buffer);
+							}
 						}
 					}
 
@@ -8081,6 +8100,12 @@ namespace bgfx { namespace d3d11
 				{
 					ProgramD3D11& program = m_program[currentProgram.idx];
 
+					if (s_nueRing.isSupported() ) // NUE-PATCH:d3d11-draw-constants
+					{
+						nueCommitConstants(this, program, [&] { viewState.setPredefined<4>(this, view, *renderView, program, _render, draw); });
+					}
+					else
+					{
 					if (constantsChanged)
 					{
 						UniformBuffer* vcb = program.m_vsh->m_constantBuffer;
@@ -8106,22 +8131,18 @@ namespace bgfx { namespace d3d11
 					{
 						commitShaderConstants();
 					}
+					} // NUE-PATCH:d3d11-draw-constants-end
 				}
 
+				if (programChanged
+				||  s_nueBound.bind != draw.m_bindIdx)
 				{
 					uint32_t changes = 0;
 					for (uint8_t stage = 0; stage < maxTextureSamplers; ++stage)
 					{
 						const Binding& bind = renderBind.m_bind[stage];
 						Binding& current = currentBind.m_bind[stage];
-						if (current.m_idx          != bind.m_idx
-						||  current.m_type         != bind.m_type
-						||  current.m_samplerFlags != bind.m_samplerFlags
-						||  current.m_firstLayer   != bind.m_firstLayer
-						||  current.m_numLayers    != bind.m_numLayers
-						||  current.m_firstMip     != bind.m_firstMip
-						||  current.m_numMips      != bind.m_numMips
-						||  programChanged)
+						if (nueBindingChanged(current, bind, m_currentProgram, stage, programChanged) ) // NUE-PATCH:d3d11-draw-binding
 						{
 							ID3D11UnorderedAccessView* const uav     = m_textureStage.m_uav[stage];
 							ID3D11ShaderResourceView*  const srv     = m_textureStage.m_srv[stage];
@@ -8209,14 +8230,18 @@ namespace bgfx { namespace d3d11
 						current = bind;
 					}
 
+					s_nueBound.bind = draw.m_bindIdx; // NUE-PATCH:d3d11-draw-textures
+					const bool nueVertexTextures = NULL != m_currentProgram && m_currentProgram->m_vsh->m_nueReadsResources;
+
 					if (0 < changes
-					||  resetState)
+					||  resetState
+					||  nueVertexTextures)
 					{
-						commitTextureStage();
+						nueCommitTextures(deviceCtx, m_textureStage, maxTextureSamplers, nueVertexTextures, m_featureLevel > D3D_FEATURE_LEVEL_11_0);
 					}
 				}
 
-				bool vertexStreamChanged = hasVertexStreamChanged(currentState, draw);
+				bool vertexStreamChanged = isValid(draw.m_indirectBuffer) || hasVertexStreamChanged(currentState, draw);
 
 				if (programChanged
 				||  vertexStreamChanged)
@@ -8226,9 +8251,9 @@ namespace bgfx { namespace d3d11
 					currentState.m_instanceDataOffset     = draw.m_instanceDataOffset;
 					currentState.m_instanceDataStride     = draw.m_instanceDataStride;
 
-					ID3D11Buffer* buffers[BGFX_CONFIG_MAX_VERTEX_STREAMS];
-					uint32_t strides[BGFX_CONFIG_MAX_VERTEX_STREAMS];
-					uint32_t offsets[BGFX_CONFIG_MAX_VERTEX_STREAMS];
+					ID3D11Buffer* buffers[BGFX_CONFIG_MAX_VERTEX_STREAMS + 1]; // NUE-PATCH:d3d11-draw-stream-arrays: and the instance data
+					uint32_t strides[BGFX_CONFIG_MAX_VERTEX_STREAMS + 1];
+					uint32_t offsets[BGFX_CONFIG_MAX_VERTEX_STREAMS + 1];
 					const VertexLayout* layouts[BGFX_CONFIG_MAX_VERTEX_STREAMS];
 
 					uint32_t numVertices = draw.m_numVertices;
@@ -8270,39 +8295,18 @@ namespace bgfx { namespace d3d11
 
 					currentNumVertices = numVertices;
 
-					if (0 < numStreams)
-					{
-						deviceCtx->IASetVertexBuffers(0, numStreams, buffers, strides, offsets);
-
-						if (isValid(draw.m_instanceDataBuffer) )
-						{
-							const VertexBufferD3D11& inst = m_vertexBuffers[draw.m_instanceDataBuffer.idx];
-							const uint32_t instStride = draw.m_instanceDataStride;
-							deviceCtx->IASetVertexBuffers(numStreams, 1, &inst.m_ptr, &instStride, &draw.m_instanceDataOffset);
-							setInputLayout(numStreams, layouts, m_program[currentProgram.idx], uint16_t(instStride/16) );
-						}
-						else
-						{
-							deviceCtx->IASetVertexBuffers(numStreams, 1, s_zero.m_buffer, s_zero.m_zero, s_zero.m_zero);
-							setInputLayout(numStreams, layouts, m_program[currentProgram.idx], 0);
-						}
-					}
-					else
-					{
-						deviceCtx->IASetVertexBuffers(0, 1, s_zero.m_buffer, s_zero.m_zero, s_zero.m_zero);
-
-						if (isValid(draw.m_instanceDataBuffer) )
-						{
-							const VertexBufferD3D11& inst = m_vertexBuffers[draw.m_instanceDataBuffer.idx];
-							const uint32_t instStride = draw.m_instanceDataStride;
-							deviceCtx->IASetVertexBuffers(0, 1, &inst.m_ptr, &instStride, &draw.m_instanceDataOffset);
-							setInputLayout(0, NULL, m_program[currentProgram.idx], uint16_t(instStride/16) );
-						}
-						else
-						{
-							deviceCtx->IASetInputLayout(NULL);
-						}
-					}
+					nueSetStreams(this // NUE-PATCH:d3d11-draw-streams
+						, m_program[currentProgram.idx]
+						, numStreams
+						, buffers
+						, strides
+						, offsets
+						, layouts
+						, isValid(draw.m_instanceDataBuffer) ? m_vertexBuffers[draw.m_instanceDataBuffer.idx].m_ptr : NULL
+						, draw.m_instanceDataStride
+						, draw.m_instanceDataOffset
+						, isValid(draw.m_indirectBuffer)
+						);
 				}
 
 				if (UINT32_MAX == draw.m_streamMask)
@@ -8397,7 +8401,7 @@ namespace bgfx { namespace d3d11
 									deviceCtx->DrawIndexedInstanced(numIndices
 										, draw.m_numInstances
 										, 0
-										, 0
+										, int32_t(s_nueBound.firstVertex) // NUE-PATCH:d3d11-draw-call-1
 										, 0
 										);
 								}
@@ -8405,7 +8409,7 @@ namespace bgfx { namespace d3d11
 								{
 									deviceCtx->DrawIndexed(numIndices
 										, 0
-										, 0
+										, int32_t(s_nueBound.firstVertex) // NUE-PATCH:d3d11-draw-call-2
 										);
 								}
 							}
@@ -8421,7 +8425,7 @@ namespace bgfx { namespace d3d11
 									deviceCtx->DrawIndexedInstanced(numIndices
 										, draw.m_numInstances
 										, draw.m_startIndex
-										, 0
+										, int32_t(s_nueBound.firstVertex) // NUE-PATCH:d3d11-draw-call-3
 										, 0
 										);
 								}
@@ -8429,7 +8433,7 @@ namespace bgfx { namespace d3d11
 								{
 									deviceCtx->DrawIndexed(numIndices
 										, draw.m_startIndex
-										, 0
+										, int32_t(s_nueBound.firstVertex) // NUE-PATCH:d3d11-draw-call-4
 										);
 								}
 							}
@@ -8444,14 +8448,14 @@ namespace bgfx { namespace d3d11
 							{
 								deviceCtx->DrawInstanced(numVertices
 									, draw.m_numInstances
-									, 0
+									, s_nueBound.firstVertex // NUE-PATCH:d3d11-draw-call-5
 									, 0
 									);
 							}
 							else
 							{
 								deviceCtx->Draw(numVertices
-									, 0
+									, s_nueBound.firstVertex // NUE-PATCH:d3d11-draw-call-6
 									);
 							}
 						}

@@ -38,6 +38,7 @@ BX_PRAGMA_DIAGNOSTIC_POP()
 #include "renderer.h"
 #include "renderer_d3d.h"
 #include "debug_renderdoc.h"
+#include "nue_draw.h" // NUE-PATCH:d3d11-draw-h-include
 #include "nvapi.h"
 #include "dxgi.h"
 
@@ -216,6 +217,10 @@ namespace bgfx { namespace d3d11
 		const Memory* m_code;
 		ID3D11Buffer* m_buffer;
 		UniformBuffer* m_constantBuffer;
+
+		NueUniforms m_nueUniforms; // NUE-PATCH:d3d11-draw-h-shader: what the constants are made of
+		uint32_t    m_nueSize = 0; //!< bytes of constants
+		bool        m_nueReadsResources = true;
 
 		PredefinedUniform m_predefined[PredefinedUniform::Count];
 		uint16_t m_attrMask[Attrib::Count];
