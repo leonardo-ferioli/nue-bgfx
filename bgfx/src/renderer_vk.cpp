@@ -10551,6 +10551,7 @@ VK_DESTROY
 
 		s_renderVK->m_imageViewCache.invalidateWithParent(s_renderVK->m_textures.indexOf(*this) );
 		s_nueView[s_renderVK->m_textures.indexOf(*this)].key = 0; // NUE-PATCH:vk-draw-view-fast-gone (a transient texture moved)
+		++s_nueTextureSerial[s_renderVK->m_textures.indexOf(*this)]; // the sets with its old view are not found again
 
 		s_renderVK->release(m_textureImage);
 		VK_CHECK(vkCreateImage(device, &tt.ici, allocatorCb, &m_textureImage) );
