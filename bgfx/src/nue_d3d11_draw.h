@@ -134,7 +134,13 @@
 			}
 		}
 
+		bool hasRoom(uint32_t _size) const
+		{
+			return m_offset + _size <= kSize;
+		}
+
 		/// Memory for `_size` bytes (a multiple of kAlign), which begin at `_offset` of buffer(). NULL: there is none. unmap() before the next call to the context.
+		/// Without unmap(), more() gives what comes after.
 		uint8_t* map(ID3D11DeviceContext* _deviceCtx, uint32_t _size, uint32_t& _offset)
 		{
 			D3D11_MAPPED_SUBRESOURCE mapped;
@@ -147,6 +153,13 @@
 			_offset   = m_offset;
 			m_offset += _size;
 			return (uint8_t*)mapped.pData + _offset;
+		}
+
+		uint32_t more(uint32_t _size)
+		{
+			const uint32_t offset = m_offset;
+			m_offset += _size;
+			return offset;
 		}
 
 		void unmap(ID3D11DeviceContext* _deviceCtx)
@@ -239,6 +252,25 @@
 		Ty*      object;
 	};
 
+	/// The constants of the next draws, written with one Map for all of them: mapping costs as much as everything else about them.
+	struct NueAhead
+	{
+		static constexpr uint32_t kMaxDraws = 64;
+
+		NueConstants constants[kMaxDraws][2]; //!< by stage; no buffer: the stage has none
+		uint32_t     first = 0;               //!< index of the first in the sorted order of the frame
+		uint32_t     num   = 0;
+		bool         markers = false;         //!< the app names its draws for a graphics debugger: one draw at a time, or the names would come too early
+
+		const NueConstants* find(uint32_t _item) const
+		{
+			const uint32_t index = _item - first;
+			return index < num ? constants[index] : NULL;
+		}
+	};
+
+	static NueAhead s_nueAhead;
+
 	static NueUniformBlock s_nueUniformBlock[BGFX_CONFIG_MAX_UNIFORMS]; // the last block written straight from each uniform
 	static NueUniformBlock s_nueShaderBlock[2];                         // of the shader before, by stage, when it has several uniforms
 	static const void*     s_nueShaderBlockOf[2];
@@ -267,6 +299,7 @@
 		s_nueShaderBlockOf[0] = NULL; // a new shader may be where another one was
 		s_nueShaderBlockOf[1] = NULL;
 		s_nueBound.invalidate();
+		s_nueAhead.num = 0;
 	}
 
 	static void nueSetConstants(ID3D11DeviceContext1* _deviceCtx, uint32_t _stage, const NueConstants& _constants)
@@ -289,6 +322,18 @@
 		else
 		{
 			_deviceCtx->PSSetConstantBuffers1(0, 1, &_constants.buffer, &_constants.first, &_constants.num);
+		}
+	}
+
+	/// Those of both stages, as nueConstantsAhead gives them.
+	static void nueSetConstants(ID3D11DeviceContext1* _deviceCtx, const NueConstants* _constants)
+	{
+		for (uint32_t stage = 0; stage < 2; ++stage)
+		{
+			if (NULL != _constants[stage].buffer)
+			{
+				nueSetConstants(_deviceCtx, stage, _constants[stage]);
+			}
 		}
 	}
 
@@ -406,6 +451,131 @@
 
 		_ctx->m_vsChanges = 0;
 		_ctx->m_fsChanges = 0;
+	}
+
+	/// The constants of the draw at `_item` of the sorted order (NULL: rendererUpdateUniforms and nueCommitConstants have to do it). When they are not known yet, those of the
+	/// draws that follow are written too, up to one that needs more than a copy of a uniform, or another view. Their uniforms are applied: do not do it again.
+	template<typename ContextT>
+	static const NueConstants* nueConstantsAhead(ContextT* _ctx, Frame* _render, uint32_t _item, const Rect& _scissor)
+	{
+		if (const NueConstants* known = s_nueAhead.find(_item) )
+		{
+			return known;
+		}
+
+		s_nueAhead.first = _item;
+		s_nueAhead.num   = 0;
+
+		const uint64_t view = _render->m_sortKeys[_item] & kSortKeyViewMask;
+		const uint32_t end  = bx::min<uint32_t>(_render->m_numRenderItems, _item + (s_nueAhead.markers ? 1 : NueAhead::kMaxDraws) );
+		uint8_t* data = NULL;
+		uint32_t base = 0;
+
+		for (uint32_t item = _item; item < end; ++item)
+		{
+			const uint64_t encoded = _render->m_sortKeys[item];
+			SortKey key;
+
+			if (view != (encoded & kSortKeyViewMask)
+			||  key.decode(encoded, _render->m_viewRemap)
+			||  !isValid(key.m_program) )
+			{
+				break;
+			}
+
+			const RenderDraw& draw = _render->m_renderItem[_render->m_sortValues[item] ].draw;
+
+			// Draws that may be left out do not apply their uniforms.
+			if (isValid(draw.m_occlusionQuery)
+			||  _render->m_frameCache.isZeroArea(_scissor, draw.m_scissor) )
+			{
+				break;
+			}
+
+			const ProgramD3D11& program   = _ctx->m_program[key.m_program.idx];
+			const ShaderD3D11*  shader[2] = { program.m_vsh, program.m_fsh };
+			uint32_t            size[2]   = {};
+			bool                simple    = true;
+
+			for (uint32_t stage = 0; stage < 2; ++stage)
+			{
+				if (NULL != shader[stage]
+				&&  0 != shader[stage]->m_nueSize)
+				{
+					simple &= shader[stage]->m_nueUniforms.direct && 0 == shader[stage]->m_numPredefined;
+					size[stage] = bx::alignUp(shader[stage]->m_nueSize, NueConstantRing::kAlign);
+				}
+			}
+
+			if (!simple)
+			{
+				break;
+			}
+
+			if (!s_nueRing.hasRoom(size[0] + size[1]) )
+			{
+				if (item != _item)
+				{
+					break;
+				}
+
+				s_nueRing.reserve(size[0] + size[1]);
+			}
+
+			rendererUpdateUniforms(_ctx, _render->m_uniformBuffer[draw.m_uniformIdx], draw.m_uniformBegin, draw.m_uniformEnd);
+
+			NueConstants* constants = s_nueAhead.constants[item - _item];
+
+			for (uint32_t stage = 0; stage < 2; ++stage)
+			{
+				if (0 == size[stage])
+				{
+					constants[stage].buffer = NULL;
+					continue;
+				}
+
+				const uint16_t   uniform = shader[stage]->m_nueUniforms.uniform[0];
+				const uint64_t   version = _ctx->m_nueUniformVersion[uniform];
+				NueUniformBlock& last    = s_nueUniformBlock[uniform];
+
+				if (last.content != s_nueRing.content()
+				||  last.version != version
+				||  last.size    <  shader[stage]->m_nueSize)
+				{
+					uint32_t offset;
+
+					if (NULL == data)
+					{
+						data = s_nueRing.map(_ctx->m_deviceCtx, size[stage], offset);
+
+						if (NULL == data)
+						{
+							return NULL;
+						}
+
+						base = offset;
+					}
+					else
+					{
+						offset = s_nueRing.more(size[stage]);
+					}
+
+					bx::memCopy(data + offset - base, _ctx->m_uniforms[uniform], shader[stage]->m_nueSize);
+					last = { { s_nueRing.buffer(), offset / 16, size[stage] / 16 }, shader[stage]->m_nueSize, s_nueRing.content(), version };
+				}
+
+				constants[stage] = last.constants;
+			}
+
+			++s_nueAhead.num;
+		}
+
+		if (NULL != data)
+		{
+			s_nueRing.unmap(_ctx->m_deviceCtx);
+		}
+
+		return s_nueAhead.find(_item);
 	}
 
 	/// The views and samplers of `_stage` where they differ from what is bound.

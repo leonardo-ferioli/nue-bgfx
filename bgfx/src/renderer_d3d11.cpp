@@ -2253,6 +2253,7 @@ namespace bgfx { namespace d3d11
 		{
 			if constexpr (BX_ENABLED(BGFX_CONFIG_DEBUG_ANNOTATION) )
 			{
+				s_nueAhead.markers = true; // NUE-PATCH:d3d11-draw-markers
 				uint32_t size = _len*sizeof(wchar_t);
 				wchar_t* name = (wchar_t*)BX_STACK_ALLOC(size+2);
 				name[_len] = L'\0';
@@ -8062,7 +8063,16 @@ namespace bgfx { namespace d3d11
 
 				bool programChanged = false;
 				bool constantsChanged = draw.m_uniformBegin < draw.m_uniformEnd;
-				rendererUpdateUniforms(this, _render->m_uniformBuffer[draw.m_uniformIdx], draw.m_uniformBegin, draw.m_uniformEnd);
+				const NueConstants* nueConstants = s_nueRing.isSupported() // NUE-PATCH:d3d11-draw-ahead
+					? nueConstantsAhead(this, _render, rii.m_item, rii.m_viewScissorRect)
+					: NULL
+					;
+
+				if (NULL == nueConstants)
+				{
+					rendererUpdateUniforms(this, _render->m_uniformBuffer[draw.m_uniformIdx], draw.m_uniformBegin, draw.m_uniformEnd);
+				}
+
 
 				if (key.m_program.idx != currentProgram.idx)
 				{
@@ -8100,7 +8110,11 @@ namespace bgfx { namespace d3d11
 				{
 					ProgramD3D11& program = m_program[currentProgram.idx];
 
-					if (s_nueRing.isSupported() ) // NUE-PATCH:d3d11-draw-constants
+					if (NULL != nueConstants) // NUE-PATCH:d3d11-draw-constants
+					{
+						nueSetConstants(m_deviceCtx1, nueConstants);
+					}
+					else if (s_nueRing.isSupported() )
 					{
 						nueCommitConstants(this, program, [&] { viewState.setPredefined<4>(this, view, *renderView, program, _render, draw); });
 					}
