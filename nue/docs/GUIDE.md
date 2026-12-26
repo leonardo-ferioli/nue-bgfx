@@ -33,6 +33,10 @@ Until API 166 NUE changed bgfx with text edits at configure time (`cmake/NueBgfx
 | Vulkan pass merging and render pass statistics | `vk-stats-*`, `vk-rect-merge-break`, `vk-pass-merge*`, `vk-swapchain-seen`, `vk-load-dontcare-*` | ported by hand: upstream resolves multisampled targets inside the pass and places transient textures in shared memory, both limit what can be merged |
 | render pass times, counters and names | `vk-pass-times-*`, `vk-aniso-*`, `vk-image-created`, `vk-swapchain-*`, `vk-app-name`, `vk-engine-name` | ported |
 | what a Vulkan draw costs | `uniform-version*`, `vk-draw-*`, `vk-pipeline-save`, `vk-depth-bias-*` | ported; `vk-draw-compute`, `vk-draw-constants` and `vk-pipeline-save` by hand |
+| what a Vulkan draw costs, second part | `vk-draw-set-*`, `vk-draw-forget-*`, `vk-draw-views-count` | descriptor sets and pipelines are kept from one frame to the next (`nue_vk_sets.h`, `nue_vk_draw.h`). **Whatever gives a texture another image or view adds one to `s_nueTextureSerial`** (`destroyTexture`, `transientUnbind`), or a kept set shows the old one |
+| memory of the Vulkan renderer | `vk-memory-*` | uploads, constants, freed memory and descriptor pools follow what the frames use (`nue_vk_memory.h`) |
+| what a Direct3D 11 draw costs | `d3d11-draw-*` | constants, textures, buffers and states are set only when they differ, and one `Map` writes the constants of many draws (`nue_d3d11_draw.h`) |
+| limit of anisotropic filtering | `d3d11-aniso-cap`, `d3d12-aniso-cap` | `bgfx::nue::setMaxAnisotropy` works on Direct3D 11 and 12 too |
 | | `vk-buffer-update`, `vk-buffer-update-end` | no longer needed: upstream puts a barrier only between copies that overlap. Its counters stay |
 
 Nothing had to be given up. The Metal edits are ported but nobody has compiled them (no Mac here).

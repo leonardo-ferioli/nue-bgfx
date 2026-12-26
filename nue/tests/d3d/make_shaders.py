@@ -4,13 +4,14 @@ import argparse, glob, os, re, shutil, struct, subprocess, tempfile
 here = os.path.dirname(os.path.abspath(__file__))
 parser = argparse.ArgumentParser()
 parser.add_argument("--glslc")
+parser.add_argument("--in", dest="folder", default=here)
 args = parser.parse_args()
 ndk = os.environ.get("ANDROID_NDK_HOME", "")
 glslc = args.glslc or shutil.which("glslc") or next(iter(glob.glob(os.path.join(ndk, "shader-tools", "*", "glslc*"))), None)
 if not glslc:
     raise SystemExit("glslc not found")
 
-parts = re.split(r"^//@ (\w+)\.(\w+)\n", open(os.path.join(here, "shaders.glsl"), encoding="utf-8").read(), flags=re.M)[1:]
+parts = re.split(r"^//@ (\w+)\.(\w+)\n", open(os.path.join(args.folder, "shaders.glsl"), encoding="utf-8").read(), flags=re.M)[1:]
 out = ["// Made by make_shaders.py from shaders.glsl. Do not edit.", "#pragma once", "#include <cstdint>", ""]
 with tempfile.TemporaryDirectory() as tmp:
     for name, stage, text in zip(parts[0::3], parts[1::3], parts[2::3]):
@@ -23,6 +24,6 @@ with tempfile.TemporaryDirectory() as tmp:
         out.append(f"static const uint32_t {name}_{stage}[] = {{")
         out += ["    " + " ".join(f"0x{w:x}," for w in words[i:i + 20]) for i in range(0, len(words), 20)]
         out.append("};")
-with open(os.path.join(here, "shaders.h"), "w", encoding="utf-8", newline="\n") as f:
+with open(os.path.join(args.folder, "shaders.h"), "w", encoding="utf-8", newline="\n") as f:
     f.write("\n".join(out) + "\n")
 print(f"{len(parts) // 3} shaders")
