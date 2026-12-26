@@ -3740,7 +3740,7 @@ namespace bgfx { namespace d3d12
 		{
 			if (!!(_reset & BGFX_RESET_MAXANISOTROPY) )
 			{
-				m_maxAnisotropy = D3D12_REQ_MAXANISOTROPY;
+				m_maxAnisotropy = uint32_t(nue::clampAnisotropy(float(D3D12_REQ_MAXANISOTROPY) ) ); // NUE-PATCH:d3d12-aniso-cap
 			}
 			else
 			{

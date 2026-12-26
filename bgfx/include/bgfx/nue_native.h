@@ -158,8 +158,8 @@ namespace nue
 	/// Before bgfx::init; NULL or "" keeps "bgfx". The strings are copied.
 	void setVulkanApplicationInfo(const char* _applicationName, const char* _engineName);
 
-	/// Vulkan: the largest anisotropy a sampler gets when BGFX_RESET_MAXANISOTROPY is set (the device's limit otherwise; 0: no cap). Before bgfx::init or any time.
-	/// Samplers are made with it from the next frame on. It changes the picture (less sharp textures at grazing angles): the app's choice.
+	/// The largest anisotropy a sampler gets when BGFX_RESET_MAXANISOTROPY is set (the device's limit otherwise; 0: no cap). Direct3D 11, 12, Vulkan. Before bgfx::init.
+	/// It changes the picture (less sharp textures at grazing angles): the app's choice.
 	void setMaxAnisotropy(float _cap);
 
 	/// Vulkan swap chain pre-rotation (Android: a landscape picture on a portrait panel). Before bgfx::init.
