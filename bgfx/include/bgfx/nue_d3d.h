@@ -1,5 +1,5 @@
 /*
- * NUE's bgfx: rendering the way Direct3D 11 does it, next to bgfx's views and encoders. Not part of upstream bgfx. Guide: docs/NUE_BGFX.md in the NUE repository.
+ * NUE's bgfx: rendering the way Direct3D 11 does it, next to bgfx's views and encoders. Not part of upstream bgfx. Guide: nue/docs/GUIDE.md.
  *
  * What is different from the rest of bgfx: textures and samplers are bound apart, in sparse slots and per shader stage; constants are plain buffers bound with an offset
  * and a size; shaders are SPIR-V with a table that says which slot each descriptor reads; commands run in the order they were recorded, nothing is sorted; and work goes

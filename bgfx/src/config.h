@@ -117,7 +117,7 @@
 #	endif // BGFX_CONFIG_RENDERER_VULKAN
 
 #	ifndef BGFX_CONFIG_RENDERER_WEBGPU
-#		define BGFX_CONFIG_RENDERER_WEBGPU 0 // NUE: Dawn's headers are not in the fork
+#		define BGFX_CONFIG_RENDERER_WEBGPU 0 // NUE does not use it
 #	endif // BGFX_CONFIG_RENDERER_WEBGPU
 
 #else

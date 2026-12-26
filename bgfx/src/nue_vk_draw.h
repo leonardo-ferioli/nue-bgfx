@@ -1,5 +1,5 @@
 /*
- * NUE patch for bgfx: what the Vulkan renderer remembers from one draw to the next, so that a draw only pays for what is different (docs/GFX.md "Vulkan draw cost").
+ * NUE patch for bgfx: what the Vulkan renderer remembers from one draw to the next, so that a draw only pays for what is different (docs/GFX.md of NUE, "Vulkan draw cost").
  * Included by renderer_vk.cpp after renderer_vk.h, inside bgfx::vk. Everything here belongs to the render thread.
  */
 #ifndef BGFX_NUE_VK_DRAW_H_HEADER_GUARD

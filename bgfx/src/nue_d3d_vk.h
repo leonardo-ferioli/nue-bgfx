@@ -1,5 +1,5 @@
 /*
- * nue::d3d on Vulkan: the objects and what the nue_d3d_vk_*.cpp files share. Interface: <bgfx/nue_d3d.h>; the way it works: docs/NUE_BGFX.md.
+ * nue::d3d on Vulkan: the objects and what the nue_d3d_vk_*.cpp files share. Interface: <bgfx/nue_d3d.h>; the way it works: nue/docs/GUIDE.md.
  *
  *   _device    functions of the driver, features and caps, memory, submission, options
  *   _format    formats

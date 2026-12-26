@@ -1,6 +1,6 @@
 /*
  * NUE patch for bgfx (third_party/patches/bgfx, applied by cmake/NueBgfxPatch.cmake): native access for modules that must record work with the OS graphics API
- * (vendor upscalers and frame generators: FSR 3, XeSS, DLSS). Not part of upstream bgfx. Documented in docs/GFX.md ("Native access and the bgfx patch").
+ * (vendor upscalers and frame generators: FSR 3, XeSS, DLSS). Not part of upstream bgfx. Documented in docs/GFX.md of NUE ("Native access and the bgfx patch").
  *
  *   scheduleNativePass     the API thread (the one that calls bgfx::frame) asks for `fn` to be run by bgfx's render thread while it records the frame that the NEXT
  *                          bgfx::frame submits, after the commands of view `_afterView` (in the frame's view order) and before the first command of any later view;
@@ -78,7 +78,7 @@ namespace nue
 	};
 	bool getPassStats(PassStats* _stats);
 
-	/// What the draws of the last frame made the Vulkan renderer do (all zero on other renderers): the CPU cost of a draw (docs/GFX.md "Vulkan draw cost").
+	/// What the draws of the last frame made the Vulkan renderer do (all zero on other renderers): the CPU cost of a draw (docs/GFX.md of NUE, "Vulkan draw cost").
 	struct DrawStats
 	{
 		uint32_t uniformBlocks;       //!< blocks of shader constants written to GPU memory
