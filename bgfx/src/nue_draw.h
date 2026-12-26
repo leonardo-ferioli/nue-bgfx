@@ -7,8 +7,28 @@
 
 #include "bgfx_p.h"
 
+#if BX_COMPILER_MSVC
+#	include <intrin.h>
+#endif // BX_COMPILER_MSVC
+
 namespace bgfx
 {
+	/// Asks for the memory from `_ptr` to be brought near; a wrong address costs nothing.
+	inline void nuePrefetch(const void* _ptr, uint32_t _size)
+	{
+		for (uint32_t pos = 0; pos < _size; pos += 64)
+		{
+			const char* ptr = (const char*)_ptr + pos;
+#if BX_COMPILER_MSVC && BX_CPU_ARM
+			__prefetch(ptr);
+#elif BX_COMPILER_MSVC
+			_mm_prefetch(ptr, _MM_HINT_T0);
+#else
+			__builtin_prefetch(ptr);
+#endif // BX_COMPILER_MSVC
+		}
+	}
+
 	/// Found once, when the shader is created.
 	struct NueUniforms
 	{

@@ -68,7 +68,7 @@
 	{
 	public:
 		/// Finds the set with these contents.
-		const ::VkDescriptorSet* find(const NueContents& _contents) const
+		const ::VkDescriptorSet* find(const NueContents& _contents)
 		{
 			return m_table.find(_contents);
 		}

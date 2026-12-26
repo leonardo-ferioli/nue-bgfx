@@ -102,7 +102,8 @@
 		}
 	};
 
-	/// Values by key, for one frame or longer: a new number empties it.
+	/// Values by key, for one frame or longer: a new number empties it. Frames are alike, so every value remembers which one was asked for after it the last time: that one is
+	/// looked at first, and it is on its way from memory before it is asked for.
 	template<typename KeyT, typename ValueT>
 	class NueFrameTable
 	{
@@ -111,6 +112,7 @@
 		{
 			m_frame = _frame;
 			m_num   = 0;
+			m_last  = 0;
 
 			if (m_slots.empty() )
 			{
@@ -118,8 +120,15 @@
 			}
 		}
 
-		const ValueT* find(const KeyT& _key) const
+		const ValueT* find(const KeyT& _key)
 		{
+			const uint32_t expected = m_slots[m_last].next;
+
+			if (is(m_slots[expected], _key) )
+			{
+				return found(expected);
+			}
+
 			for (size_t mask = m_slots.size() - 1, ii = size_t(_key.hash() ) & mask;; ii = (ii + 1) & mask)
 			{
 				const Slot& slot = m_slots[ii];
@@ -131,7 +140,8 @@
 
 				if (0 == bx::memCmp(&slot.key, &_key, sizeof(KeyT) ) )
 				{
-					return &slot.value;
+					m_slots[m_last].next = uint32_t(ii);
+					return found(uint32_t(ii) );
 				}
 			}
 		}
@@ -151,6 +161,7 @@
 		{
 			if (++m_num * 2 > m_slots.size() )
 			{
+				m_last = 0;
 				std::vector<Slot> old(m_slots.size() * 2);
 				old.swap(m_slots);
 
@@ -163,7 +174,9 @@
 				}
 			}
 
-			place(_key, _value);
+			const uint32_t slot = place(_key, _value);
+			m_slots[m_last].next = slot;
+			m_last = slot;
 		}
 
 	private:
@@ -172,9 +185,24 @@
 			KeyT     key   = {};
 			ValueT   value = {};
 			uint32_t frame = 0;
+			uint32_t next  = 0; //!< any index: only a guess
 		};
 
-		void place(const KeyT& _key, const ValueT& _value)
+		bool is(const Slot& _slot, const KeyT& _key) const
+		{
+			return _slot.frame == m_frame
+				&& 0 == bx::memCmp(&_slot.key, &_key, sizeof(KeyT) )
+				;
+		}
+
+		const ValueT* found(uint32_t _slot)
+		{
+			m_last = _slot;
+			nuePrefetch(&m_slots[m_slots[_slot].next], sizeof(Slot) );
+			return &m_slots[_slot].value;
+		}
+
+		uint32_t place(const KeyT& _key, const ValueT& _value)
 		{
 			const size_t mask = m_slots.size() - 1;
 			size_t ii = size_t(_key.hash() ) & mask;
@@ -187,10 +215,13 @@
 			m_slots[ii].key   = _key;
 			m_slots[ii].value = _value;
 			m_slots[ii].frame = m_frame;
+			m_slots[ii].next  = 0;
+			return uint32_t(ii);
 		}
 
 		std::vector<Slot> m_slots; //!< a power of two of them, at most half in use
 		uint32_t m_frame = 0;
+		uint32_t m_last  = 0;      //!< the slot found last
 		size_t   m_num   = 0;
 	};
 
