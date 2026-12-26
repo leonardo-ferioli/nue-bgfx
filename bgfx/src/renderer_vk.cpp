@@ -3191,12 +3191,12 @@ VK_IMPORT_DEVICE
 			}
 
 			{
-				m_uniformScratchBuffer.createUniform(2<<20, m_maxFrameLatency*2);
+				m_uniformScratchBuffer.createUniform(2<<20, m_maxFrameLatency+1); // NUE-PATCH:vk-memory-uniforms: one for each frame at least; more are added when they are needed
 
 				for (uint32_t ii = 0; ii < m_maxFrameLatency; ++ii)
 				{
 					BX_TRACE("Create scratch staging buffer %d", ii);
-					m_scratchStagingBuffer[ii].createStaging(BGFX_CONFIG_MAX_SCRATCH_STAGING_BUFFER_PER_FRAME_SIZE);
+					m_scratchStagingBuffer[ii].createStaging(m_scratchStagingBuffer[ii].m_nueSize.size() ); // NUE-PATCH:vk-memory-uploads
 				}
 			}
 
@@ -7468,7 +7468,7 @@ VK_IMPORT_DEVICE
 		VkQueue  m_videoDecodeQueue;
 
 		static constexpr uint32_t kDescriptorPoolChunkSize = BGFX_CONFIG_RENDERER_VULKAN_DESCRIPTOR_SETS_PER_POOL;
-		static constexpr uint32_t kMaxDescriptorPoolChunks = 64;
+		static constexpr uint32_t kMaxDescriptorPoolChunks = 512; // NUE-PATCH:vk-memory-set-pools
 		VkDescriptorPool m_descriptorPool[BGFX_CONFIG_MAX_FRAME_LATENCY][kMaxDescriptorPoolChunks];
 		uint16_t m_numDescriptorPools[BGFX_CONFIG_MAX_FRAME_LATENCY];
 		uint16_t m_descriptorPoolIdx;
@@ -8081,6 +8081,17 @@ VK_DESTROY
 		return false;
 	}
 
+	void MemoryLruVK::nueTrim() // NUE-PATCH:vk-memory-trim: once per frame; what was freed is there for the next textures of a level, but does not stay for ever
+	{
+		if (totalSizeCached > 16<<20)
+		{
+			const uint16_t handle = lru.getBack();
+			totalSizeCached -= entries[handle].size;
+			freeDeviceMemory(entries[handle]);
+			lru.free(handle);
+		}
+	}
+
 	void MemoryLruVK::evictAll()
 	{
 		uint16_t slot = lru.getFront();
@@ -8394,6 +8405,7 @@ VK_DESTROY
 	uint32_t StagingScratchBufferVK::alloc(uint32_t _size, uint32_t _minAlign)
 	{
 		const uint32_t align = bx::lcm(m_align, _minAlign);
+		m_nueSize.add(_size + align); // NUE-PATCH:vk-memory-uploads-wanted
 		const uint32_t offset = bx::strideAlign(m_chunkPos, align);
 
 		if (offset + _size <= m_size)
@@ -8437,6 +8449,13 @@ VK_DESTROY
 		if (_reset)
 		{
 			m_chunkPos = 0;
+			const uint32_t nueSize = m_nueSize.size(); // NUE-PATCH:vk-memory-uploads-frame
+
+			if (nueSize != m_nueSize.next() )
+			{
+				destroy(); // when the GPU has read it
+				createStaging(m_nueSize.size() );
+			}
 		}
 	}
 
@@ -14737,6 +14756,7 @@ VK_DESTROY
 		const uint64_t f6 = BGFX_STATE_BLEND_FACTOR<<12;
 		const uint64_t f7 = BGFX_STATE_BLEND_INV_FACTOR<<12;
 
+		m_memoryLru.nueTrim(); // NUE-PATCH:vk-memory-trim-frame
 		ChunkedScratchBufferVK& uniformScratchBuffer = m_uniformScratchBuffer;
 		uniformScratchBuffer.begin();
 

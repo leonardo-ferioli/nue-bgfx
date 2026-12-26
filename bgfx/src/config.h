@@ -239,7 +239,7 @@
 /// descriptor pool is a chain of chunks of this size, grown on demand and reset/
 /// reused each frame.
 #ifndef BGFX_CONFIG_RENDERER_VULKAN_DESCRIPTOR_SETS_PER_POOL
-#	define BGFX_CONFIG_RENDERER_VULKAN_DESCRIPTOR_SETS_PER_POOL 1024
+#	define BGFX_CONFIG_RENDERER_VULKAN_DESCRIPTOR_SETS_PER_POOL 128 // NUE-PATCH:vk-memory-sets: was 1024; only compute work and sets with buffers come from these pools (nue_vk_sets.h)
 #endif // BGFX_CONFIG_RENDERER_VULKAN_DESCRIPTOR_SETS_PER_POOL
 
 /// Enable Vulkan robustBufferAccess. Without it, an out of bounds buffer access

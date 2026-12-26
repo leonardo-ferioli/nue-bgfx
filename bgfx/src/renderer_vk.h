@@ -491,6 +491,7 @@ VK_DESTROY_FUNC(DescriptorSet);
 		uint64_t totalSizeCached;
 
 		void recycle(DeviceMemoryAllocationVK &_alloc);
+		void nueTrim(); // NUE-PATCH:vk-memory-trim-declared
 		bool find(uint32_t _size, int32_t _memoryTypeIndex, DeviceMemoryAllocationVK *_alloc);
 		void evictAll();
 		uint64_t getCached(uint32_t _memoryTypeBits) const;
@@ -514,6 +515,8 @@ VK_DESTROY_FUNC(DescriptorSet);
 		bool     m_isFromScratch;
 	};
 
+#	include "nue_vk_memory.h" // NUE-PATCH:vk-memory-include
+
 	struct StagingScratchBufferVK
 	{
 		StagingScratchBufferVK()
@@ -523,6 +526,8 @@ VK_DESTROY_FUNC(DescriptorSet);
 		~StagingScratchBufferVK()
 		{
 		}
+
+		NueUploadSize m_nueSize; // NUE-PATCH:vk-memory-upload-size
 
 		void create(uint32_t _size, uint32_t _count, VkBufferUsageFlags _usage, uint32_t align, MemoryType::Enum _type);
 		void createUniform(uint32_t _size, uint32_t _count);
