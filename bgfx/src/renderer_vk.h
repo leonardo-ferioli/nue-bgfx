@@ -54,6 +54,7 @@
 #endif // defined(Status)
 
 #include "renderer.h"
+#include "nue_draw.h" // NUE-PATCH:vk-draw-h-include
 #include "debug_renderdoc.h"
 
 #define VK_IMPORT                                                          \

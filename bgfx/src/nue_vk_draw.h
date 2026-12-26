@@ -18,14 +18,9 @@
 	/// What a shader's constants are made of, found once when the shader is created.
 	struct NueShader
 	{
-		static constexpr uint32_t kMaxUniforms = 16;
-
-		NueUniformBlock block;                  //!< the last block written for this shader (not used when `direct`)
-		uint16_t        uniform[kMaxUniforms];
-		uint8_t         numUniforms;
-		bool            tracked;                //!< `uniform` names everything the block depends on (predefined uniforms apart)
-		bool            direct;                 //!< the block is the begin of one Vec4 / Mat4 uniform: copied from it without building it first, and shared by all shaders like it
-		bool            vertexIndex;            //!< reads gl_VertexIndex: the first vertex has to stay in the buffer binding
+		NueUniformBlock block;       //!< the last block written for this shader (not used when uniforms.direct)
+		NueUniforms     uniforms;
+		bool            vertexIndex; //!< reads gl_VertexIndex: the first vertex has to stay in the buffer binding
 	};
 
 	/// Identity of a descriptor set within a frame.
@@ -49,7 +44,7 @@
 	};
 	static_assert(48 == sizeof(NueSetKey), "compared with memCmp: no hidden padding");
 
-	/// Identity of a pipeline within a frame, for draws with one vertex stream.
+	/// Identity of a pipeline, for draws with one vertex stream. Good until nueForgetPipelines().
 	struct NuePipelineKey
 	{
 		uint64_t layout;
@@ -57,17 +52,22 @@
 		uint64_t stencil;
 		uint32_t rgba;
 		uint32_t sampleMask;
-		uint32_t depthBias; //!< with or without; the values are set while drawing
-		uint16_t program;
-		uint16_t framebuffer;
-		uint32_t numInstanceData;
-		uint32_t depthClamp;
+		uint32_t renderPass; //!< hash of what the frame buffer is made of
+		uint32_t bits;       //!< makeBits()
+		uint32_t program;
+		uint32_t pad;
+
+		/// `_depthBias`: with or without; the values are set while drawing.
+		static uint32_t makeBits(uint32_t _numInstanceData, bool _depthClamp, bool _depthBias, uint32_t _rotation)
+		{
+			return _numInstanceData | uint32_t(_depthClamp) << 8 | uint32_t(_depthBias) << 9 | _rotation << 10;
+		}
 
 		uint64_t hash() const
 		{
 			uint64_t h = (layout ^ state) * UINT64_C(0x9e3779b97f4a7c15);
-			h = (h ^ h >> 32 ^ stencil ^ uint64_t(program) << 32 ^ uint64_t(framebuffer) << 48 ^ rgba) * UINT64_C(0xd6e8feb86659fd93);
-			h = (h ^ h >> 32 ^ sampleMask ^ uint64_t(depthClamp) << 40 ^ uint64_t(depthBias) << 41) * UINT64_C(0x9e3779b97f4a7c15);
+			h = (h ^ h >> 32 ^ stencil ^ uint64_t(program) << 32 ^ uint64_t(bits) << 48 ^ rgba) * UINT64_C(0xd6e8feb86659fd93);
+			h = (h ^ h >> 32 ^ sampleMask ^ uint64_t(renderPass) << 32) * UINT64_C(0x9e3779b97f4a7c15);
 			return h ^ h >> 32;
 		}
 	};
@@ -104,7 +104,7 @@
 		}
 	};
 
-	/// Values by key, for one frame: a new frame number empties it.
+	/// Values by key, for one frame or longer: a new number empties it.
 	template<typename KeyT, typename ValueT>
 	class NueFrameTable
 	{
@@ -136,6 +136,16 @@
 					return &slot.value;
 				}
 			}
+		}
+
+		size_t capacity() const
+		{
+			return m_slots.size();
+		}
+
+		size_t size() const
+		{
+			return m_num;
 		}
 
 		/// `_key` is not in the table.
@@ -260,68 +270,27 @@
 		bx::memSet(s_nueSampler, 0, sizeof(s_nueSampler) );
 	}
 
+	/// A program, a vertex layout or the pipelines themselves are not what they were.
+	static void nueForgetPipelines()
+	{
+		static uint32_t s_number = 0;
+		s_number = bx::max<uint32_t>(1, s_number + 1);
+		s_nuePipelines.begin(s_number);
+	}
+
 	static void nueFrameBegin()
 	{
 		s_nueFrame = bx::max<uint32_t>(1, s_nueFrame + 1);
 		s_nueSets.begin(s_nueFrame);
-		s_nuePipelines.begin(s_nueFrame);
+
+		if (0 == s_nuePipelines.capacity()
+		||  8192 < s_nuePipelines.size() )
+		{
+			nueForgetPipelines();
+		}
+
 		s_nueBound.keySet = VK_NULL_HANDLE;
 		s_nueBound.invalidate();
-	}
-
-	/// The uniforms behind the constants of a shader that has just been read. The caller has set vertexIndex.
-	static void nueShaderUniforms(NueShader& _info, const ShaderVK& _shader)
-	{
-		_info.block       = {};
-		_info.numUniforms = 0;
-		_info.tracked     = true;
-		_info.direct      = false;
-
-		UniformBuffer* constants = _shader.m_constantBuffer;
-
-		if (NULL == constants)
-		{
-			return;
-		}
-
-		constants->reset();
-
-		for (;;)
-		{
-			const uint32_t opcode = constants->read();
-
-			if (UniformType::End == opcode)
-			{
-				break;
-			}
-
-			uint8_t  type;
-			uint16_t loc;
-			uint16_t num;
-			uint16_t copy;
-			UniformBuffer::decodeOpcode(opcode, type, loc, num, copy);
-
-			if (0 != copy
-			||  NueShader::kMaxUniforms == _info.numUniforms)
-			{
-				_info.tracked = false;
-				_info.direct  = false;
-				return;
-			}
-
-			UniformHandle handle;
-			bx::memCopy(&handle, constants->read(sizeof(UniformHandle) ), sizeof(UniformHandle) );
-
-			const uint8_t base = type & uint8_t(~kUniformFragmentBit);
-			_info.direct = true
-				&& 0 == _info.numUniforms
-				&& 0 == loc
-				&& (UniformType::Vec4 == base || UniformType::Mat4 == base)
-				&& uint32_t(num) * 16 >= _shader.m_size
-				&& 0 == _shader.m_numPredefined
-				;
-			_info.uniform[_info.numUniforms++] = handle.idx;
-		}
 	}
 
 	/// Where the constants of a draw are, by stage (vertex, fragment). A stage without constants has size 0.
@@ -353,19 +322,19 @@
 			}
 
 			NueShader& info = s_nueShader[s_nueProgram[_programIdx][stage]];
-			block[stage] = info.direct
-				? &s_nueUniformBlock[info.uniform[0]]
+			block[stage] = info.uniforms.direct
+				? &s_nueUniformBlock[info.uniforms.uniform[0]]
 				: &info.block
 				;
 
 			// Every change of a uniform makes its version larger, so an equal sum means that none of them changed.
-			for (uint32_t ii = 0; ii < info.numUniforms; ++ii)
+			for (uint32_t ii = 0; ii < info.uniforms.num; ++ii)
 			{
-				version[stage] += _ctx->m_nueUniformVersion[info.uniform[ii] ];
+				version[stage] += _ctx->m_nueUniformVersion[info.uniforms.uniform[ii] ];
 			}
 
 			write[stage] = false
-				|| !info.tracked
+				|| !info.uniforms.tracked
 				|| 0 != shader[stage]->m_numPredefined
 				|| block[stage]->frame   != s_nueFrame
 				|| block[stage]->version != version[stage]
@@ -373,8 +342,8 @@
 				;
 
 			if (write[stage]
-			&&  !info.direct
-			&&  (!info.tracked || s_nueBound.scratch[stage] != shader[stage] || s_nueBound.scratchVersion[stage] != version[stage]) )
+			&&  !info.uniforms.direct
+			&&  (!info.uniforms.tracked || s_nueBound.scratch[stage] != shader[stage] || s_nueBound.scratchVersion[stage] != version[stage]) )
 			{
 				if (NULL != shader[stage]->m_constantBuffer)
 				{
@@ -414,7 +383,7 @@
 				const auto&      chunk   = scratch.m_chunks[mem.chunkIdx];
 
 				bx::memCopy(&chunk.data[mem.offset]
-					, info.direct ? _ctx->m_uniforms[info.uniform[0] ] : 0 == stage ? _ctx->m_vsScratch : _ctx->m_fsScratch
+					, info.uniforms.direct ? _ctx->m_uniforms[info.uniforms.uniform[0] ] : 0 == stage ? _ctx->m_vsScratch : _ctx->m_fsScratch
 					, size
 					);
 

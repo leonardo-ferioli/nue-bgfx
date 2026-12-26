@@ -3331,7 +3331,7 @@ VK_IMPORT_DEVICE
 
 			preReset();
 
-			m_pipelineStateCache.invalidate();
+			m_pipelineStateCache.invalidate(), nueForgetPipelines(); // NUE-PATCH:vk-draw-forget-pipelines
 			pipelineMruReset();
 			m_pipelineLayoutCache.invalidate();
 			m_descriptorSetLayoutCache.invalidate();
@@ -3482,6 +3482,7 @@ VK_IMPORT_DEVICE
 
 		void createVertexLayout(VertexLayoutHandle _handle, const VertexLayout& _layout) override
 		{
+			nueForgetPipelines(); // NUE-PATCH:vk-draw-forget-layout
 			VertexLayout& layout = m_vertexLayouts[_handle.idx];
 			bx::memCopy(&layout, &_layout, sizeof(VertexLayout) );
 			dump(layout);
@@ -3623,6 +3624,7 @@ VK_IMPORT_DEVICE
 
 		void destroyProgram(ProgramHandle _handle) override
 		{
+			nueForgetPipelines(); // NUE-PATCH:vk-draw-forget-program
 			m_program[_handle.idx].destroy();
 			m_program.release(_handle.idx);
 		}
@@ -4626,7 +4628,7 @@ VK_IMPORT_DEVICE
 			if (m_wireframe != wireframe)
 			{
 				m_wireframe = wireframe;
-				m_pipelineStateCache.invalidate();
+				m_pipelineStateCache.invalidate(), nueForgetPipelines(); // NUE-PATCH:vk-draw-forget-pipelines
 				pipelineMruReset();
 			}
 		}
@@ -8989,7 +8991,8 @@ VK_DESTROY
 		m_hash = murmur.end();
 
 		bx::read(&reader, m_size, &err);
-		nueShaderUniforms(nueShader, *this); // NUE-PATCH:vk-draw-shader-uniforms
+		nueShader.block = {}; // NUE-PATCH:vk-draw-shader-uniforms
+		nueShader.uniforms.read(m_constantBuffer, m_size, 0 != m_numPredefined);
 
 		// fill binding description with uniform information
 		uint16_t bidx = 0;
@@ -15565,11 +15568,9 @@ VK_DESTROY
 						nueKey.stencil         = stencil & kStencilNoRefAndRwMask;
 						nueKey.rgba            = 0 != (BGFX_STATE_BLEND_INDEPENDENT & state) ? draw.m_rgba : 0;
 						nueKey.sampleMask      = sampleMask;
-						nueKey.depthBias       = nueBiased;
+						nueKey.renderPass      = getFrameBuffer(m_fbh).m_renderPassHashKey;
+						nueKey.bits            = NuePipelineKey::makeBits(numInstanceData, depthClamp, nueBiased, nueRotationOf(getFrameBuffer(m_fbh) ) );
 						nueKey.program         = key.m_program.idx;
-						nueKey.framebuffer     = m_fbh.idx;
-						nueKey.numInstanceData = numInstanceData;
-						nueKey.depthClamp      = depthClamp;
 
 						const ::VkPipeline* nuePipeline = 1 == numStreams ? s_nuePipelines.find(nueKey) : NULL;
 
